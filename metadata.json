@@ -1,0 +1,6 @@
+{
+  "name": "SyncMux",
+  "description": "Lossless audio-video sync studio for Android screen recordings. Shift audio in milliseconds without touching video quality or frames.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
