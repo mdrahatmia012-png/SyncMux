@@ -1,0 +1,1 @@
+Fix out-of-sync video audio in seconds—without losing a single pixel of quality. SyncMux pairs a clean web interface with Termux and FFmpeg stream-copying (-c copy) to shift audio tracks by exact millisecond offsets locally on your Android device.
