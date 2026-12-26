@@ -1,9 +1,9 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {AboutModal} from './components/AboutModal';
 import {OffsetDeck} from './components/OffsetDeck';
 import {PresetsView} from './components/PresetsView';
 import {RecordingsQueue} from './components/RecordingsQueue';
 import {SyncPlayer} from './components/SyncPlayer';
-import {TermuxCliView} from './components/TermuxCliView';
 import {TopBar} from './components/TopBar';
 import {
   AppView,
@@ -12,8 +12,8 @@ import {
   ExportResult,
   OffsetPreset,
   RecordingItem,
+  SilenceRange,
 } from './types/sync';
-import {generateCalibrationSampleFile, remuxWithAudioOffset} from './utils/ffmpegSync';
 import {
   buildRecordingItems,
   ensureDirectoryPermission,
@@ -24,6 +24,7 @@ import {
   scanDirectoryForRecordings,
   writeBlobCopyToFolder,
 } from './utils/folderStore';
+import {generateCalibrationSampleFile, processWithMediabunny} from './utils/mediabunnySync';
 import {
   appendExportHistory,
   clearExportHistory,
@@ -31,6 +32,7 @@ import {
   loadPresets,
   savePresets,
 } from './utils/presetsStore';
+import {cleanupOpfsTempFiles} from './utils/storageQuota';
 
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -42,6 +44,9 @@ export default function App() {
 
   const [offsetMs, setOffsetMs] = useState<number>(0);
   const [exportMode, setExportMode] = useState<ExportMode>('stream-copy');
+  const [silenceRanges, setSilenceRanges] = useState<SilenceRange[]>([]);
+  const [currentTimeSec, setCurrentTimeSec] = useState<number>(0);
+  const [isAboutOpen, setIsAboutOpen] = useState<boolean>(false);
 
   const [presets, setPresets] = useState<OffsetPreset[]>(() => loadPresets());
   const [history, setHistory] = useState<ExportHistoryEntry[]>(() => loadExportHistory());
@@ -62,6 +67,11 @@ export default function App() {
     () => recordings.find((r) => r.id === selectedId) ?? null,
     [recordings, selectedId],
   );
+
+  // Clean up any leftover temporary browser storage files from earlier interrupted exports
+  useEffect(() => {
+    void cleanupOpfsTempFiles();
+  }, []);
 
   // Check IndexedDB on mount for a previously linked Screen recordings folder
   useEffect(() => {
@@ -108,6 +118,8 @@ export default function App() {
       return [...uniqueNew, ...prev];
     });
     setSelectedId(added[0].id);
+    setSilenceRanges([]);
+    setCurrentTimeSec(0);
     setLastExport(null);
     setExportError(null);
     setActiveView('studio');
@@ -212,6 +224,8 @@ export default function App() {
         const remaining = prev.filter((r) => r.id !== id);
         if (selectedId === id) {
           setSelectedId(remaining[0]?.id ?? null);
+          setSilenceRanges([]);
+          setCurrentTimeSec(0);
         }
         return remaining;
       });
@@ -262,12 +276,31 @@ export default function App() {
     setExportMode(preset.mode);
   }, []);
 
+  const handleAddSilenceRange = useCallback((startSec: number, endSec: number) => {
+    const start = Math.max(0, startSec);
+    const end = Math.max(0, endSec);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    setSilenceRanges((prev) =>
+      [...prev, {id: `sil-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, startSec: start, endSec: end}].sort(
+        (a, b) => a.startSec - b.startSec,
+      ),
+    );
+  }, []);
+
+  const handleRemoveSilenceRange = useCallback((id: string) => {
+    setSilenceRanges((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  const handleClearSilenceRanges = useCallback(() => {
+    setSilenceRanges([]);
+  }, []);
+
   const handleExportCurrent = useCallback(async () => {
     if (!selectedRecording || isExporting) return;
 
     setIsExporting(true);
     setExportProgress(0);
-    setExportStatus('Preparing lossless mux...');
+    setExportStatus('Preparing your synced video...');
     setBatchLabel(null);
     setExportError(null);
 
@@ -276,16 +309,22 @@ export default function App() {
     }
 
     try {
-      const result = await remuxWithAudioOffset(
+      const saveDirectlyToFolder = Boolean(folderHandle && selectedRecording.source === 'folder');
+      const result = await processWithMediabunny(
         selectedRecording.file,
         offsetMs,
         exportMode,
-        (ratio) => setExportProgress(ratio),
-        (status) => setExportStatus(status),
+        silenceRanges,
+        {
+          folderHandle,
+          saveToFolder: saveDirectlyToFolder,
+          onProgress: (ratio) => setExportProgress(ratio),
+          onStatus: (status) => setExportStatus(status),
+        },
       );
 
-      let savedToFolder = false;
-      if (folderHandle && selectedRecording.source === 'folder') {
+      let savedToFolder = result.savedToFolder;
+      if (saveDirectlyToFolder && !savedToFolder && folderHandle) {
         try {
           savedToFolder = await writeBlobCopyToFolder(
             folderHandle,
@@ -304,6 +343,9 @@ export default function App() {
         outputName: result.outputName,
         offsetMs,
         mode: exportMode,
+        silenceCount: silenceRanges.length,
+        engine: result.engine,
+        storageBackend: result.storageBackend,
         blob: result.blob,
         downloadUrl,
         sizeBytes: result.blob.size,
@@ -325,6 +367,7 @@ export default function App() {
           outputName: result.outputName,
           offsetMs,
           mode: exportMode,
+          silenceCount: silenceRanges.length,
           sizeBytes: result.blob.size,
           elapsedMs: result.elapsedMs,
           createdAt: Date.now(),
@@ -334,12 +377,12 @@ export default function App() {
       setExportError(
         err instanceof Error
           ? err.message
-          : 'Export failed. Try switching to Video Copy + Baked Audio Pad.',
+          : 'Could not save the video. Try switching to Compatibility Fix under Save New Copy.',
       );
     } finally {
       setIsExporting(false);
     }
-  }, [selectedRecording, isExporting, offsetMs, exportMode, folderHandle, lastExport]);
+  }, [selectedRecording, isExporting, offsetMs, exportMode, silenceRanges, folderHandle, lastExport]);
 
   const handleBatchExportAll = useCallback(async () => {
     if (recordings.length === 0 || isExporting) return;
@@ -353,16 +396,26 @@ export default function App() {
         setBatchLabel(`Clip ${i + 1} of ${recordings.length}`);
         setExportProgress(0);
 
-        const result = await remuxWithAudioOffset(
+        const saveDirectlyToFolder = Boolean(folderHandle && item.source === 'folder');
+        // Only apply silence ranges to the currently selected clip during batch export
+        // so unrelated clips aren't accidentally muted at the wrong timestamps.
+        const itemSilence = item.id === selectedId ? silenceRanges : [];
+
+        const result = await processWithMediabunny(
           item.file,
           offsetMs,
           exportMode,
-          (ratio) => setExportProgress(ratio),
-          (status) => setExportStatus(status),
+          itemSilence,
+          {
+            folderHandle,
+            saveToFolder: saveDirectlyToFolder,
+            onProgress: (ratio) => setExportProgress(ratio),
+            onStatus: (status) => setExportStatus(status),
+          },
         );
 
-        let savedToFolder = false;
-        if (folderHandle && item.source === 'folder') {
+        let savedToFolder = result.savedToFolder;
+        if (saveDirectlyToFolder && !savedToFolder && folderHandle) {
           try {
             savedToFolder = await writeBlobCopyToFolder(
               folderHandle,
@@ -394,6 +447,7 @@ export default function App() {
             outputName: result.outputName,
             offsetMs,
             mode: exportMode,
+            silenceCount: itemSilence.length,
             sizeBytes: result.blob.size,
             elapsedMs: result.elapsedMs,
             createdAt: Date.now(),
@@ -407,6 +461,9 @@ export default function App() {
             outputName: result.outputName,
             offsetMs,
             mode: exportMode,
+            silenceCount: itemSilence.length,
+            engine: result.engine,
+            storageBackend: result.storageBackend,
             blob: result.blob,
             downloadUrl: url,
             sizeBytes: result.blob.size,
@@ -420,13 +477,13 @@ export default function App() {
       }
     } catch (err) {
       setExportError(
-        err instanceof Error ? err.message : 'Batch export stopped due to a muxing error.',
+        err instanceof Error ? err.message : 'Saving all clips stopped because of an error.',
       );
     } finally {
       setIsExporting(false);
       setBatchLabel(null);
     }
-  }, [recordings, isExporting, offsetMs, exportMode, folderHandle]);
+  }, [recordings, selectedId, isExporting, offsetMs, exportMode, silenceRanges, folderHandle]);
 
   const handleSaveLastExportToFolder = useCallback(async () => {
     if (!lastExport || !folderHandle) return;
@@ -447,7 +504,7 @@ export default function App() {
   }, [lastExport, folderHandle]);
 
   return (
-    <div className="min-h-screen bg-[#0B0F14] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#090D12] text-slate-100 flex flex-col">
       <input
         ref={fileInputRef}
         type="file"
@@ -461,6 +518,7 @@ export default function App() {
         activeView={activeView}
         onNavigate={setActiveView}
         onPrimaryAction={supportsFolderPicker ? handlePickFolder : handlePickFiles}
+        onOpenAbout={() => setIsAboutOpen(true)}
         supportsFolderPicker={supportsFolderPicker}
       />
 
@@ -472,6 +530,8 @@ export default function App() {
               selectedId={selectedId}
               onSelect={(id) => {
                 setSelectedId(id);
+                setSilenceRanges([]);
+                setCurrentTimeSec(0);
                 setLastExport(null);
                 setExportError(null);
               }}
@@ -490,7 +550,9 @@ export default function App() {
               <SyncPlayer
                 recording={selectedRecording}
                 offsetMs={offsetMs}
+                silenceRanges={silenceRanges}
                 onMetadataLoaded={handleMetadataLoaded}
+                onTimeChange={setCurrentTimeSec}
                 onPickFiles={handlePickFiles}
                 onPickFolder={handlePickFolder}
                 onLoadSampleClip={handleLoadSampleClip}
@@ -502,8 +564,13 @@ export default function App() {
               <OffsetDeck
                 recording={selectedRecording}
                 totalQueueCount={recordings.length}
+                currentTimeSec={currentTimeSec}
                 offsetMs={offsetMs}
                 onChangeOffset={setOffsetMs}
+                silenceRanges={silenceRanges}
+                onAddSilenceRange={handleAddSilenceRange}
+                onRemoveSilenceRange={handleRemoveSilenceRange}
+                onClearSilenceRanges={handleClearSilenceRanges}
                 exportMode={exportMode}
                 onChangeExportMode={setExportMode}
                 presets={presets}
@@ -541,16 +608,9 @@ export default function App() {
             onClearHistory={() => setHistory(clearExportHistory())}
           />
         )}
-
-        {activeView === 'termux' && (
-          <TermuxCliView
-            selectedFileName={selectedRecording?.name ?? null}
-            offsetMs={offsetMs}
-            exportMode={exportMode}
-            onChangeOffset={setOffsetMs}
-          />
-        )}
       </main>
+
+      <AboutModal isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
     </div>
   );
 }

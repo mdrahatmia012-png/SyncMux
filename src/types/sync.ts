@@ -1,8 +1,15 @@
-export type AppView = 'studio' | 'presets' | 'termux';
+export type AppView = 'studio' | 'presets';
 
 export type ExportMode = 'stream-copy' | 'audio-pad';
 
 export type RecordingFilter = 'all' | 'screen-recordings' | 'unsynced';
+
+export interface SilenceRange {
+  id: string;
+  startSec: number;
+  endSec: number;
+  label?: string;
+}
 
 export interface RecordingItem {
   id: string;
@@ -33,7 +40,10 @@ export interface ExportResult {
   sourceName: string;
   outputName: string;
   offsetMs: number;
+  silenceCount: number;
   mode: ExportMode;
+  engine: 'mp4-zerocopy' | 'mediabunny';
+  storageBackend: 'folder' | 'opfs' | 'memory';
   blob: Blob;
   downloadUrl: string;
   sizeBytes: number;
@@ -47,8 +57,19 @@ export interface ExportHistoryEntry {
   sourceName: string;
   outputName: string;
   offsetMs: number;
+  silenceCount?: number;
   mode: ExportMode;
   sizeBytes: number;
   elapsedMs: number;
   createdAt: number;
+}
+
+export interface StorageQuotaInfo {
+  quotaBytes: number;
+  usageBytes: number;
+  availableBytes: number;
+  deviceMemoryGb: number | null;
+  opfsSupported: boolean;
+  webCodecsSupported: boolean;
+  persisted: boolean;
 }

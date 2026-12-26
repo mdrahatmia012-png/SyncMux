@@ -23,7 +23,7 @@ export const PWAInstallPanel: React.FC = () => {
             <span>Ready for offline use</span>
           </span>
         ) : (
-          <span className="text-slate-400">Caching offline FFmpeg engine...</span>
+          <span className="text-slate-400">Preparing offline mode...</span>
         )}
       </div>
 

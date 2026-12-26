@@ -402,7 +402,7 @@ export async function tryZeroCopyMp4Sync(
     return {
       supported: false,
       reason: hasMoof
-        ? 'Fragmented MP4 requires FFmpeg remuxing.'
+        ? 'Fragmented MP4 requires Mediabunny remuxing.'
         : 'Standard MP4 moov/mdat structure not found.',
     };
   }

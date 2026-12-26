@@ -11,14 +11,16 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import {RecordingItem} from '../types/sync';
+import {RecordingItem, SilenceRange} from '../types/sync';
 import {extractAudioPeaks, WaveformData} from '../utils/audioWaveform';
 import {formatBytes, formatOffsetMs, formatTimecode} from '../utils/formatters';
 
 interface SyncPlayerProps {
   recording: RecordingItem | null;
   offsetMs: number;
+  silenceRanges: SilenceRange[];
   onMetadataLoaded: (id: string, durationSec: number, width: number, height: number) => void;
+  onTimeChange: (timeSec: number) => void;
   onPickFiles: () => void;
   onPickFolder: () => void;
   onLoadSampleClip: () => void;
@@ -27,16 +29,28 @@ interface SyncPlayerProps {
   onDropFiles: (files: File[]) => void;
 }
 
-const sourceNodeCache = new WeakMap<HTMLVideoElement, {
-  ctx: AudioContext;
-  delay: DelayNode;
-  gain: GainNode;
-}>();
+const sourceNodeCache = new WeakMap<
+  HTMLVideoElement,
+  {
+    ctx: AudioContext;
+    delay: DelayNode;
+    gain: GainNode;
+  }
+>();
+
+function isTimeInSilence(tSec: number, ranges: SilenceRange[]): boolean {
+  for (const r of ranges) {
+    if (tSec >= r.startSec && tSec <= r.endSec) return true;
+  }
+  return false;
+}
 
 export const SyncPlayer: React.FC<SyncPlayerProps> = ({
   recording,
   offsetMs,
+  silenceRanges,
   onMetadataLoaded,
+  onTimeChange,
   onPickFiles,
   onPickFolder,
   onLoadSampleClip,
@@ -59,10 +73,12 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
   const [isDecodingWaveform, setIsDecodingWaveform] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // Reset playback UI when switching recordings
+  const inMutedSection = isTimeInSilence(currentTime, silenceRanges);
+
   useEffect(() => {
     setIsPlaying(false);
     setCurrentTime(0);
+    onTimeChange(0);
     setDuration(0);
     setDimensions(null);
     setLoopWindowCenter(null);
@@ -80,9 +96,8 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [recording]);
+  }, [recording, onTimeChange]);
 
-  // Ensure Web Audio Delay graph is attached once to videoRef
   const ensureAudioGraph = useCallback(() => {
     const video = videoRef.current;
     if (!video) return null;
@@ -97,7 +112,7 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
       try {
         const ctx = new AudioCtx();
         const source = ctx.createMediaElementSource(video);
-        const delay = ctx.createDelay(3.0);
+        const delay = ctx.createDelay(5.0);
         const gain = ctx.createGain();
         source.connect(delay);
         delay.connect(gain);
@@ -115,53 +130,54 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
     return cached;
   }, []);
 
-  // Apply real-time audio offset & mute state
+  // Apply real-time audio offset, mute toggle, and live silence-section preview
   useEffect(() => {
     const video = videoRef.current;
-    const negAudio = negativeAudioRef.current;
+    const companion = negativeAudioRef.current;
     if (!video) return;
 
+    const shouldSilence = isMuted || isTimeInSilence(video.currentTime, silenceRanges);
+    const useDelayNode = offsetMs >= 0 && offsetMs <= 4900;
     const graph = sourceNodeCache.get(video);
+
     if (graph) {
-      if (offsetMs >= 0) {
-        const clampedSec = Math.min(2.95, Math.max(0, offsetMs / 1000));
-        graph.delay.delayTime.setTargetAtTime(clampedSec, graph.ctx.currentTime, 0.012);
-        graph.gain.gain.setTargetAtTime(isMuted ? 0 : 1, graph.ctx.currentTime, 0.01);
+      if (useDelayNode) {
+        graph.delay.delayTime.setTargetAtTime(offsetMs / 1000, graph.ctx.currentTime, 0.012);
+        graph.gain.gain.setTargetAtTime(shouldSilence ? 0 : 1, graph.ctx.currentTime, 0.008);
       } else {
-        // Negative offset uses companion element shifted ahead
-        graph.gain.gain.setTargetAtTime(0, graph.ctx.currentTime, 0.01);
+        graph.gain.gain.setTargetAtTime(0, graph.ctx.currentTime, 0.008);
       }
     } else {
-      video.muted = isMuted || offsetMs < 0;
+      video.muted = shouldSilence || !useDelayNode;
     }
 
-    if (negAudio) {
-      negAudio.muted = isMuted || offsetMs >= 0;
-      negAudio.playbackRate = playbackRate;
-      if (offsetMs < 0 && !video.paused) {
-        const target = Math.min(
-          Math.max(0, (video.duration || 9999) - 0.02),
-          video.currentTime + Math.abs(offsetMs) / 1000,
-        );
-        if (Math.abs(negAudio.currentTime - target) > 0.045) {
-          negAudio.currentTime = target;
+    if (companion) {
+      companion.playbackRate = playbackRate;
+      const targetAudioTime = video.currentTime - offsetMs / 1000;
+      const inRange =
+        targetAudioTime >= 0 &&
+        targetAudioTime < Math.max(0, (video.duration || 9999) - 0.02);
+
+      companion.muted = shouldSilence || useDelayNode || !inRange;
+
+      if (!useDelayNode && !video.paused && inRange) {
+        if (Math.abs(companion.currentTime - targetAudioTime) > 0.045) {
+          companion.currentTime = targetAudioTime;
         }
-        if (negAudio.paused) {
-          negAudio.play().catch(() => {});
+        if (companion.paused) {
+          companion.play().catch(() => {});
         }
-      } else if (!negAudio.paused) {
-        negAudio.pause();
+      } else if (!companion.paused) {
+        companion.pause();
       }
     }
-  }, [offsetMs, isMuted, playbackRate, isPlaying]);
+  }, [offsetMs, isMuted, playbackRate, isPlaying, currentTime, silenceRanges]);
 
-  // Sync playback rate
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
     if (negativeAudioRef.current) negativeAudioRef.current.playbackRate = playbackRate;
   }, [playbackRate]);
 
-  // Smooth RAF playhead & loop-window enforcement
   useEffect(() => {
     let rafId = 0;
     const tick = () => {
@@ -169,6 +185,7 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
       if (video) {
         const t = video.currentTime;
         setCurrentTime(t);
+        onTimeChange(t);
 
         if (loopWindowCenter !== null && !video.paused) {
           const halfWindow = 2.0;
@@ -176,8 +193,11 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
           const end = Math.min(video.duration || start + 4, loopWindowCenter + halfWindow);
           if (t >= end || t < start - 0.05) {
             video.currentTime = start;
-            if (negativeAudioRef.current && offsetMs < 0) {
-              negativeAudioRef.current.currentTime = start + Math.abs(offsetMs) / 1000;
+            if (negativeAudioRef.current && (offsetMs < 0 || offsetMs > 4900)) {
+              const target = start - offsetMs / 1000;
+              if (target >= 0) {
+                negativeAudioRef.current.currentTime = target;
+              }
             }
           }
         }
@@ -190,9 +210,9 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
       rafId = requestAnimationFrame(tick);
     }
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, loopWindowCenter, offsetMs]);
+  }, [isPlaying, loopWindowCenter, offsetMs, onTimeChange]);
 
-  // Draw waveform timeline canvas
+  // Draw waveform timeline canvas with shifted audio peaks and muted-section bands
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -210,21 +230,32 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
     const h = rect.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle grid backdrop
-    ctx.fillStyle = '#0B0F14';
+    ctx.fillStyle = '#090D12';
     ctx.fillRect(0, 0, w, h);
 
     const effectiveDuration = duration || waveform?.durationSec || 4;
-    const windowSpan = Math.min(effectiveDuration, 8); // 8-second window around playhead
+    const windowSpan = Math.min(effectiveDuration, 8);
     const halfSpan = windowSpan / 2;
-    const viewStart = Math.max(
-      0,
-      Math.min(effectiveDuration - windowSpan, currentTime - halfSpan),
-    );
+    const viewStart = Math.max(0, Math.min(effectiveDuration - windowSpan, currentTime - halfSpan));
     const viewEnd = viewStart + windowSpan;
 
-    // Draw second markers
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    // Highlight muted / silenced regions
+    for (const r of silenceRanges) {
+      const mStart = Math.max(viewStart, r.startSec);
+      const mEnd = Math.min(viewEnd, r.endSec);
+      if (mEnd > mStart) {
+        const mx = ((mStart - viewStart) / windowSpan) * w;
+        const mw = ((mEnd - mStart) / windowSpan) * w;
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.18)';
+        ctx.fillRect(mx, 0, mw, h);
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.7)';
+        ctx.fillRect(mx, 0, 1.5, h);
+        ctx.fillRect(mx + mw - 1.5, 0, 1.5, h);
+      }
+    }
+
+    // Second markers
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
     ctx.lineWidth = 1;
     const firstSec = Math.ceil(viewStart);
     for (let s = firstSec; s <= Math.floor(viewEnd); s++) {
@@ -234,19 +265,19 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
       ctx.lineTo(x, h);
       ctx.stroke();
 
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.5)';
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.52)';
       ctx.font = '10px "JetBrains Mono", monospace';
       ctx.fillText(`${s}s`, x + 4, 12);
     }
 
-    // Center hairline
+    // Center baseline
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
     ctx.beginPath();
-    ctx.moveTo(0, h / 2);
-    ctx.lineTo(w, h / 2);
+    ctx.moveTo(0, h / 2 + 4);
+    ctx.lineTo(w, h / 2 + 4);
     ctx.stroke();
 
-    // Draw shifted audio peaks!
+    // Audio waveform bars (dimmed flat inside silenced regions)
     const peaks = waveform?.peaks ?? [];
     if (peaks.length > 0 && effectiveDuration > 0) {
       const shiftSec = offsetMs / 1000;
@@ -255,7 +286,6 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
 
       for (let i = 0; i < barCount; i++) {
         const displayTime = viewStart + (i / barCount) * windowSpan;
-        // Shifting audio by +offsetMs means at video time T, audio from (T - offsetSec) plays!
         const audioSourceTime = displayTime - shiftSec;
         if (audioSourceTime < 0 || audioSourceTime > effectiveDuration) continue;
 
@@ -263,29 +293,34 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
           peaks.length - 1,
           Math.max(0, Math.floor((audioSourceTime / effectiveDuration) * peaks.length)),
         );
-        const amp = peaks[peakIndex];
-        const barHeight = Math.max(3, amp * (h - 24));
+        const mutedHere = isTimeInSilence(displayTime, silenceRanges);
+        const amp = mutedHere ? 0.04 : peaks[peakIndex];
+        const barHeight = Math.max(mutedHere ? 2 : 3, amp * (h - 24));
         const x = (i / barCount) * w;
         const y = (h - barHeight) / 2 + 4;
 
-        ctx.fillStyle = offsetMs === 0 ? 'rgba(148, 163, 184, 0.55)' : 'rgba(59, 130, 246, 0.78)';
+        ctx.fillStyle = mutedHere
+          ? 'rgba(244, 63, 94, 0.55)'
+          : offsetMs === 0
+            ? 'rgba(148, 163, 184, 0.52)'
+            : 'rgba(59, 130, 246, 0.82)';
         ctx.fillRect(x, y, barWidth, barHeight);
       }
     }
 
-    // Loop window highlight if active
+    // Loop highlight
     if (loopWindowCenter !== null) {
       const lStart = Math.max(viewStart, loopWindowCenter - 2.0);
       const lEnd = Math.min(viewEnd, loopWindowCenter + 2.0);
       if (lEnd > lStart) {
         const lx = ((lStart - viewStart) / windowSpan) * w;
         const lw = ((lEnd - lStart) / windowSpan) * w;
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.09)';
         ctx.fillRect(lx, 0, lw, h);
       }
     }
 
-    // Video playhead line
+    // Playhead
     const playheadX = ((currentTime - viewStart) / windowSpan) * w;
     ctx.strokeStyle = '#F59E0B';
     ctx.lineWidth = 2;
@@ -293,7 +328,7 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
     ctx.moveTo(playheadX, 0);
     ctx.lineTo(playheadX, h);
     ctx.stroke();
-  }, [waveform, currentTime, duration, offsetMs, loopWindowCenter]);
+  }, [waveform, currentTime, duration, offsetMs, loopWindowCenter, silenceRanges]);
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
@@ -302,9 +337,12 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
 
     if (video.paused) {
       video.play().catch(() => {});
-      if (negativeAudioRef.current && offsetMs < 0) {
-        negativeAudioRef.current.currentTime = video.currentTime + Math.abs(offsetMs) / 1000;
-        negativeAudioRef.current.play().catch(() => {});
+      if (negativeAudioRef.current && (offsetMs < 0 || offsetMs > 4900)) {
+        const target = video.currentTime - offsetMs / 1000;
+        if (target >= 0 && target < (video.duration || 9999)) {
+          negativeAudioRef.current.currentTime = target;
+          negativeAudioRef.current.play().catch(() => {});
+        }
       }
     } else {
       video.pause();
@@ -319,14 +357,15 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
       const clamped = Math.max(0, Math.min(duration || 0, timeSec));
       video.currentTime = clamped;
       setCurrentTime(clamped);
-      if (negativeAudioRef.current && offsetMs < 0) {
-        negativeAudioRef.current.currentTime = Math.max(
-          0,
-          clamped + Math.abs(offsetMs) / 1000,
-        );
+      onTimeChange(clamped);
+      if (negativeAudioRef.current && (offsetMs < 0 || offsetMs > 4900)) {
+        const target = clamped - offsetMs / 1000;
+        if (target >= 0 && target < (duration || 9999)) {
+          negativeAudioRef.current.currentTime = target;
+        }
       }
     },
-    [duration, offsetMs],
+    [duration, offsetMs, onTimeChange],
   );
 
   const stepFrame = useCallback(
@@ -342,11 +381,6 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
     [seekTo],
   );
 
-  const toggleLoopWindow = useCallback(() => {
-    setLoopWindowCenter((prev) => (prev === null ? currentTime : null));
-  }, [currentTime]);
-
-  // Keyboard shortcuts for Space, Left/Right frame step
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -397,22 +431,22 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
           const dropped = Array.from(e.dataTransfer.files);
           if (dropped.length > 0) onDropFiles(dropped);
         }}
-        className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-8 md:p-12 text-center min-h-[380px] transition-colors ${
+        className={`relative overflow-hidden flex flex-col items-center justify-center rounded-2xl border border-dashed p-8 md:p-14 text-center min-h-[390px] transition-colors ${
           isDragOver
             ? 'border-blue-500 bg-blue-500/10'
-            : 'border-white/15 bg-[#101620]'
+            : 'border-white/15 bg-gradient-to-b from-[#121926] to-[#0D131D]'
         }`}
       >
-        <div className="mx-auto max-w-md space-y-5">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-white/10 bg-[#172030] text-blue-400">
-            <Video className="h-6 w-6" aria-hidden="true" />
+        <div className="mx-auto max-w-lg space-y-6">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#172235] text-blue-400">
+            <Video className="h-7 w-7" aria-hidden="true" />
           </div>
-          <div className="space-y-2">
-            <h1 className="font-display text-xl md:text-2xl font-semibold tracking-tight text-slate-100">
-              Shift screen-recording audio without touching video quality
+          <div className="space-y-2.5">
+            <h1 className="font-display text-2xl md:text-3xl font-semibold tracking-tight text-white">
+              Fix out-of-sync video audio without losing quality
             </h1>
-            <p className="text-sm leading-relaxed text-slate-400">
-              Select a game recording or open your Android Screen recordings folder. Preview the exact millisecond offset live, then export a lossless copy.
+            <p className="text-sm leading-relaxed text-slate-400 max-w-md mx-auto">
+              Open a screen recording or video, shift the sound until it matches, optionally mute any noisy part, and save a brand-new copy right on your device.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -420,35 +454,36 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
               <button
                 type="button"
                 onClick={onPickFolder}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 min-h-[44px] text-sm font-medium text-white transition-colors hover:bg-blue-500"
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 min-h-[46px] text-sm font-semibold text-white transition-colors hover:bg-blue-500 active:scale-[0.98]"
               >
                 <FolderOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Scan Recordings Folder</span>
+                <span>Open Recordings Folder</span>
               </button>
             )}
             <button
               type="button"
               onClick={onPickFiles}
-              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 min-h-[44px] text-sm font-medium transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 min-h-[46px] text-sm font-semibold transition-colors active:scale-[0.98] ${
                 supportsFolderPicker
                   ? 'border border-white/15 bg-white/[0.04] text-slate-100 hover:bg-white/[0.08]'
                   : 'bg-blue-600 text-white hover:bg-blue-500'
               }`}
             >
               <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Select Video File</span>
+              <span>Choose Video File</span>
             </button>
             <button
               type="button"
               onClick={onLoadSampleClip}
               disabled={isGeneratingSample}
-              className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-transparent px-4 py-2.5 min-h-[44px] text-sm font-medium text-slate-300 transition-colors hover:bg-white/[0.05] hover:text-white disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-transparent px-4 py-2.5 min-h-[46px] text-sm font-medium text-slate-300 transition-colors hover:bg-white/[0.05] hover:text-white disabled:opacity-60"
             >
-              <span>
-                {isGeneratingSample ? 'Building sample...' : 'Try +250ms Sample'}
-              </span>
+              <span>{isGeneratingSample ? 'Creating test clip...' : 'Try Test Clip'}</span>
             </button>
           </div>
+          <p className="text-xs text-slate-500">
+            Private &amp; offline · Original file stays untouched · No uploads
+          </p>
         </div>
       </section>
     );
@@ -467,14 +502,14 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
         const dropped = Array.from(e.dataTransfer.files);
         if (dropped.length > 0) onDropFiles(dropped);
       }}
-      className={`rounded-xl border bg-[#101620] overflow-hidden transition-colors ${
+      className={`rounded-2xl border bg-[#101620] overflow-hidden transition-colors ${
         isDragOver ? 'border-blue-500' : 'border-white/[0.08]'
       }`}
     >
-      {/* File title & clean unboxed metadata */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3">
+      {/* Clean unboxed file metadata header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3.5 md:px-5">
         <div className="min-w-0">
-          <h2 className="truncate font-display text-sm md:text-base font-semibold text-slate-100">
+          <h2 className="truncate font-display text-sm md:text-base font-semibold text-white">
             {recording.name}
           </h2>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 tabular-nums">
@@ -489,11 +524,19 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
             <span>{formatBytes(recording.sizeBytes)}</span>
             <span aria-hidden="true">·</span>
             <span>
-              Preview offset{' '}
+              Audio shift{' '}
               <strong className="font-mono font-medium text-blue-400">
                 {formatOffsetMs(offsetMs)}
               </strong>
             </span>
+            {silenceRanges.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-rose-400">
+                  {silenceRanges.length} muted {silenceRanges.length === 1 ? 'part' : 'parts'}
+                </span>
+              </>
+            )}
           </p>
         </div>
         <div className="font-mono text-xs tabular-nums text-slate-300 shrink-0">
@@ -527,9 +570,8 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
             setDimensions({w: v.videoWidth, h: v.videoHeight});
             onMetadataLoaded(recording.id, v.duration || 0, v.videoWidth, v.videoHeight);
           }}
-          className="max-h-[420px] w-full object-contain cursor-pointer"
+          className="max-h-[430px] w-full object-contain cursor-pointer"
         />
-        {/* Hidden companion element for negative offset preview */}
         <video
           ref={negativeAudioRef}
           src={recording.objectUrl}
@@ -537,10 +579,16 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
           preload="metadata"
           className="hidden"
         />
+        {inMutedSection && !isMuted && (
+          <div className="pointer-events-none absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-lg bg-black/75 px-2.5 py-1 text-xs font-medium text-rose-300 backdrop-blur-sm">
+            <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Silenced section</span>
+          </div>
+        )}
       </div>
 
-      {/* Scrubber & Transport Controls */}
-      <div className="border-t border-white/[0.08] px-4 py-3 space-y-3">
+      {/* Scrubber & transport */}
+      <div className="border-t border-white/[0.08] px-4 py-3.5 md:px-5 space-y-3">
         <input
           type="range"
           min={0}
@@ -558,7 +606,7 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
               type="button"
               onClick={togglePlay}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 min-h-[44px] text-xs font-medium text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 min-h-[44px] text-xs font-semibold text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
             >
               {isPlaying ? (
                 <Pause className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -573,7 +621,7 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
               onClick={() => stepFrame(-1)}
               title="Previous frame (,)"
               aria-label="Step back one frame"
-              className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] px-2.5 min-h-[44px] min-w-[44px] text-xs text-slate-200 transition-colors hover:bg-white/[0.08]"
+              className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] min-h-[44px] min-w-[44px] text-slate-200 transition-colors hover:bg-white/[0.08]"
             >
               <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -583,15 +631,15 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
               onClick={() => stepFrame(1)}
               title="Next frame (.)"
               aria-label="Step forward one frame"
-              className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] px-2.5 min-h-[44px] min-w-[44px] text-xs text-slate-200 transition-colors hover:bg-white/[0.08]"
+              className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] min-h-[44px] min-w-[44px] text-slate-200 transition-colors hover:bg-white/[0.08]"
             >
               <ChevronRight className="h-4 w-4" aria-hidden="true" />
             </button>
 
             <button
               type="button"
-              onClick={toggleLoopWindow}
-              title="Loop 4-second window around playhead"
+              onClick={() => setLoopWindowCenter((prev) => (prev === null ? currentTime : null))}
+              title="Repeat 4 seconds around current time"
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 min-h-[44px] text-xs font-medium transition-colors whitespace-nowrap ${
                 loopWindowCenter !== null
                   ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
@@ -604,7 +652,7 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="flex items-center rounded-lg border border-white/10 bg-[#0B0F14] p-0.5">
+            <div className="flex items-center rounded-lg border border-white/10 bg-[#090D12] p-0.5">
               {[0.25, 0.5, 1].map((rate) => (
                 <button
                   key={rate}
@@ -624,7 +672,7 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
             <button
               type="button"
               onClick={() => setIsMuted((m) => !m)}
-              aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+              aria-label={isMuted ? 'Unmute preview' : 'Mute preview'}
               className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] min-h-[44px] min-w-[44px] text-slate-200 transition-colors hover:bg-white/[0.08]"
             >
               {isMuted ? (
@@ -636,21 +684,28 @@ export const SyncPlayer: React.FC<SyncPlayerProps> = ({
           </div>
         </div>
 
-        {/* Visual Waveform & Shift Window */}
+        {/* Interactive sound timeline */}
         <div className="space-y-1.5 pt-1">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>
-              Audio Waveform Window{' '}
-              {isDecodingWaveform ? '(extracting peaks...)' : waveform?.isEstimated ? '(large file stream mode)' : '(click to seek)'}
+              Sound Timeline{' '}
+              {isDecodingWaveform
+                ? '(reading sound...)'
+                : waveform?.isEstimated
+                  ? '(large file fast mode — tap to jump)'
+                  : '(tap anywhere to jump)'}
             </span>
-            <span className="font-mono tabular-nums text-amber-400">
-              Playhead {formatTimecode(currentTime)}
+            <span className="flex items-center gap-3 font-mono tabular-nums">
+              {silenceRanges.length > 0 && (
+                <span className="text-rose-400">Muted areas in red</span>
+              )}
+              <span className="text-amber-400">At {formatTimecode(currentTime)}</span>
             </span>
           </div>
           <canvas
             ref={canvasRef}
             onClick={handleWaveformClick}
-            className="h-16 w-full cursor-pointer rounded-lg border border-white/[0.08] bg-[#0B0F14]"
+            className="h-16 w-full cursor-pointer rounded-xl border border-white/[0.08] bg-[#090D12]"
           />
         </div>
       </div>

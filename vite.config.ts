@@ -24,9 +24,9 @@ export default defineConfig(() => {
           name: 'SyncMux — Lossless Audio Sync',
           short_name: 'SyncMux',
           description:
-            'Fix audio-ahead-of-video drift in Android screen recordings offline without touching video quality or frames.',
-          theme_color: '#0B0F14',
-          background_color: '#0B0F14',
+            'Fix audio delay and mute sections in screen recordings offline without losing video quality.',
+          theme_color: '#090D12',
+          background_color: '#090D12',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -52,8 +52,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 40 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,woff,woff2}'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -90,16 +90,12 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets into dist/ so root-relative URLs still resolve in production builds.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
         closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
+          if (error) return;
           const distDir = path.resolve(__dirname, 'dist');
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
@@ -109,9 +105,6 @@ export default defineConfig(() => {
         },
       },
     ],
-    optimizeDeps: {
-      exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
-    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

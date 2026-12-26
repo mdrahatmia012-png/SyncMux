@@ -1,13 +1,14 @@
+import {getDynamicWaveformDecodeCapBytes} from './storageQuota';
+
 export interface WaveformData {
   peaks: number[];
   durationSec: number;
   isEstimated: boolean;
 }
 
-const MAX_DECODE_BYTES = 180 * 1024 * 1024; // 180 MB safety cap for mobile memory
-
-export async function extractAudioPeaks(file: File, bucketCount = 320): Promise<WaveformData> {
-  if (file.size > MAX_DECODE_BYTES) {
+export async function extractAudioPeaks(file: File, bucketCount = 360): Promise<WaveformData> {
+  const maxDecodeBytes = await getDynamicWaveformDecodeCapBytes();
+  if (file.size > maxDecodeBytes) {
     return {
       peaks: [],
       durationSec: 0,
@@ -18,7 +19,8 @@ export async function extractAudioPeaks(file: File, bucketCount = 320): Promise<
   let audioCtx: AudioContext | null = null;
   try {
     const AudioContextCtor =
-      window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
+      window.AudioContext ||
+      (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
     if (!AudioContextCtor) {
       return {peaks: [], durationSec: 0, isEstimated: true};
     }
@@ -45,7 +47,6 @@ export async function extractAudioPeaks(file: File, bucketCount = 320): Promise<
       if (peak > maxPeak) maxPeak = peak;
     }
 
-    // Normalize 0..1
     for (let i = 0; i < peaks.length; i++) {
       peaks[i] = Math.min(1, peaks[i] / maxPeak);
     }

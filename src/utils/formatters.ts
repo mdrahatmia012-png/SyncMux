@@ -1,6 +1,6 @@
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const val = bytes / Math.pow(1024, exp);
   return `${val >= 100 || exp === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[exp]}`;
@@ -60,14 +60,20 @@ export function looksLikeScreenRecording(filename: string): boolean {
 }
 
 export function isSyncedOutputFile(filename: string): boolean {
-  return /_synced(?:_[+-]?\d+ms)?\.[^.]+$/i.test(filename);
+  return /_synced(?:_[+-]?\d+ms)?(?:_\d+muted)?\.[^.]+$/i.test(filename);
 }
 
-export function buildSyncedFileName(originalName: string, offsetMs: number, forceMp4 = false): string {
+export function buildSyncedFileName(
+  originalName: string,
+  offsetMs: number,
+  forceMp4 = false,
+  silenceCount = 0,
+): string {
   const lastDot = originalName.lastIndexOf('.');
   const base = lastDot > 0 ? originalName.slice(0, lastDot) : originalName;
   const ext = forceMp4 ? '.mp4' : lastDot > 0 ? originalName.slice(lastDot) : '.mp4';
   const sign = offsetMs >= 0 ? `+${offsetMs}` : `${offsetMs}`;
-  const cleanBase = base.replace(/_synced(?:_[+-]?\d+ms)?$/i, '');
-  return `${cleanBase}_synced_${sign}ms${ext}`;
+  const cleanBase = base.replace(/_synced(?:_[+-]?\d+ms)?(?:_\d+muted)?$/i, '');
+  const mutedSuffix = silenceCount > 0 ? `_${silenceCount}muted` : '';
+  return `${cleanBase}_synced_${sign}ms${mutedSuffix}${ext}`;
 }

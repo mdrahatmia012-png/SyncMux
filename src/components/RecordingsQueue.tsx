@@ -68,7 +68,7 @@ export const RecordingsQueue: React.FC<RecordingsQueueProps> = ({
           </span>
         </div>
 
-        {/* Saved folder quick check (replaces Termux auto-check on launch) */}
+        {/* Saved folder quick check */}
         {savedFolderName && supportsFolderPicker && (
           <button
             type="button"
@@ -136,11 +136,11 @@ export const RecordingsQueue: React.FC<RecordingsQueueProps> = ({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Filter recordings..."
                 aria-label="Filter recordings by filename"
-                className="w-full rounded-lg border border-white/10 bg-[#0B0F14] pl-8 pr-3 py-2 min-h-[40px] text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-white/10 bg-[#090D12] pl-8 pr-3 py-2 min-h-[40px] text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#0B0F14] p-1">
+            <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#090D12] p-1">
               {(
                 [
                   {id: 'all', label: 'All'},
