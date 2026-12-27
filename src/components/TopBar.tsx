@@ -1,5 +1,5 @@
-import React from 'react';
-import {FolderOpen, Info, Plus} from 'lucide-react';
+import React, {useState} from 'react';
+import {Check, FolderOpen, Info, Plus, Share2} from 'lucide-react';
 import {AppView} from '../types/sync';
 
 interface TopBarProps {
@@ -22,6 +22,45 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenAbout,
   supportsFolderPicker,
 }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleShare = async () => {
+    const shareUrl = window.location.origin + window.location.pathname;
+    const shareData = {
+      title: 'SyncMux — Fix Audio Delay & Mute Video Parts Offline',
+      text: 'Fix out-of-sync audio and mute sections in screen recordings offline with zero video quality loss.',
+      url: shareUrl,
+    };
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share(shareData);
+        return;
+      } catch (err) {
+        // Ignore user cancelling the native share sheet
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      const input = document.createElement('textarea');
+      input.value = shareUrl;
+      input.setAttribute('readonly', '');
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand('copy');
+      document.body.removeChild(input);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
   return (
     <header className="sticky top-0 z-30 h-14 border-b border-white/[0.08] bg-[#090D12]/90 backdrop-blur-md">
       <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-4 px-4 md:gap-8 md:px-6">
@@ -58,6 +97,24 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleShare()}
+            title={copied ? 'Link copied!' : 'Share SyncMux'}
+            aria-label={copied ? 'Link copied to clipboard' : 'Share SyncMux'}
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
+              copied
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.08] hover:text-white'
+            }`}
+          >
+            {copied ? (
+              <Check className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Share2 className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onOpenAbout}
